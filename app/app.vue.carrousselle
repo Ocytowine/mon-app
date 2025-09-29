@@ -1,0 +1,259 @@
+<template>
+  <div class="min-h-screen flex flex-col items-center justify-center bg-slate-50 p-6">
+    <h1 class="mb-4 text-xl font-semibold">Carousel horizontal (drag →)</h1>
+
+    <!-- controle du nombre d'items (exemple) -->
+    <div class="mb-4">
+      <label class="text-sm mr-2">Nombre de cards :</label>
+      <select v-model.number="count" class="px-3 py-1 border rounded bg-white">
+        <option v-for="n in [3,5,8,12]" :key="n" :value="n">{{ n }}</option>
+      </select>
+    </div>
+
+    <!-- Carousel -->
+    <div
+      ref="viewport"
+      class="w-full max-w-5xl overflow-hidden"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+      @mouseleave="onPointerUp"
+    >
+      <div
+        ref="scroller"
+        class="flex gap-4 px-4 pb-4 overflow-x-auto no-scrollbar snap-x snap-mandatory touch-pan-x"
+        :class="{ 'cursor-grabbing': isDown, 'cursor-grab': !isDown }"
+        @wheel.prevent="onWheel" 
+      >
+        <div
+          v-for="(item, i) in items"
+          :key="item.id"
+          class="flex-shrink-0 snap-center"
+          :style="cardSizeStyle"
+        > 
+        <div class="card-override w-full h-full rounded-2xl overflow-hidden shadow-md flex items-stretch"></div>
+          <!-- utilisation de ton composant -->
+          <CardArticle3 :title="item.title" :subtitle="item.subtitle" />
+        </div>
+      </div>
+    </div>
+
+    <p class="mt-4 text-sm text-gray-600">Fais glisser avec la souris ou le doigt. Le carrousel s'aligne sur chaque card.</p>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import CardArticle3 from '~/components/CardArticle3.vue' // Ajuste si nécessaire (ou supprime si auto-import)
+
+// Exemple d'items
+const baseItems = Array.from({ length: 24 }).map((_, i) => ({
+  id: `card_${i+1}`,
+  title: `Article ${i+1}`,
+  subtitle: `Résumé ${i+1}`
+}))
+
+const count = ref(5)
+const items = computed(() => baseItems.slice(0, count.value))
+
+/* refs DOM */
+const scroller = ref(null)
+const viewport = ref(null)
+
+/* taille des cards (adapter si nécessaire) */
+const CARD_WIDTH_PX = 320
+const CARD_HEIGHT_PX = 200
+const cardSizeStyle = {
+  width: `${CARD_WIDTH_PX}px`,
+  height: `${CARD_HEIGHT_PX}px`
+}
+
+/* drag state */
+let startX = 0
+let startScroll = 0
+const isDown = ref(false)
+
+/* inertia tracking */
+let lastMoveTime = 0
+let lastMoveX = 0
+let velocity = 0
+let momentumFrame = null
+
+function onPointerDown(e) {
+  // capture pointer (pour multi-pointer safety)
+  if (!scroller.value) return
+  isDown.value = true
+  scroller.value.setPointerCapture?.(e.pointerId)
+  startX = e.clientX
+  startScroll = scroller.value.scrollLeft
+  lastMoveTime = performance.now()
+  lastMoveX = e.clientX
+  velocity = 0
+  cancelMomentum()
+}
+
+function onPointerMove(e) {
+  if (!isDown.value || !scroller.value) return
+  const dx = e.clientX - startX
+  scroller.value.scrollLeft = startScroll - dx
+
+  // velocity calc (simple)
+  const now = performance.now()
+  const dt = now - lastMoveTime
+  if (dt > 0) {
+    const dxSince = e.clientX - lastMoveX
+    velocity = dxSince / dt // px per ms
+    lastMoveTime = now
+    lastMoveX = e.clientX
+  }
+}
+
+function onPointerUp(e) {
+  if (!isDown.value) return
+  isDown.value = false
+  scroller.value?.releasePointerCapture?.(e?.pointerId)
+  // start inertia if velocity significant
+  startMomentum(velocity * 1000) // convert to px/s roughly
+}
+
+/* wheel handling -> horizontal scroll by wheel */
+function onWheel(e) {
+  if (!scroller.value) return
+  // prefer horizontal scroll
+  scroller.value.scrollLeft += e.deltaY + e.deltaX
+}
+
+/* momentum / flick (basic deceleration) */
+function startMomentum(initialVelocity) {
+  // initialVelocity in px/s (positive = move right)
+  let v = initialVelocity
+  const decay = 0.95
+  const minV = 20 // px/s threshold to stop
+  const step = (t) => {
+    if (!scroller.value) return
+    v *= decay
+    scroller.value.scrollLeft -= v * (1/60) // approximate per-frame step at 60fps
+    if (Math.abs(v) > minV) {
+      momentumFrame = requestAnimationFrame(step)
+    } else {
+      cancelMomentum()
+      // optional: snap to nearest item
+      snapToClosest()
+    }
+  }
+  momentumFrame = requestAnimationFrame(step)
+}
+
+function cancelMomentum() {
+  if (momentumFrame) {
+    cancelAnimationFrame(momentumFrame)
+    momentumFrame = null
+  }
+}
+
+/* snap to nearest card center */
+function snapToClosest() {
+  if (!scroller.value) return
+  const sc = scroller.value
+  const children = Array.from(sc.children).filter(c => c instanceof HTMLElement)
+  if (!children.length) return
+  // center of viewport relative to scroller left
+  const viewportCenter = sc.offsetWidth / 2
+  // find card whose center is closest to viewport center
+  let best = null
+  let bestDist = Infinity
+  for (const c of children) {
+    const rect = c.getBoundingClientRect()
+    const scRect = sc.getBoundingClientRect()
+    const center = (rect.left - scRect.left) + rect.width / 2
+    const dist = Math.abs(center - viewportCenter)
+    if (dist < bestDist) {
+      bestDist = dist
+      best = c
+    }
+  }
+  if (best) {
+    // scroll so that best is centered
+    const rect = best.getBoundingClientRect()
+    const scRect = sc.getBoundingClientRect()
+    const center = (rect.left - scRect.left) + rect.width / 2
+    const targetScroll = sc.scrollLeft + (center - viewportCenter)
+    smoothScrollTo(sc, targetScroll, 300)
+  }
+}
+
+/* smooth scroll helper */
+function smoothScrollTo(el, to, duration = 300) {
+  const start = el.scrollLeft
+  const change = to - start
+  const startTime = performance.now()
+  function animate(now) {
+    const elapsed = now - startTime
+    const t = Math.min(1, elapsed / duration)
+    // easeOutCubic
+    const eased = 1 - Math.pow(1 - t, 3)
+    el.scrollLeft = start + change * eased
+    if (t < 1) requestAnimationFrame(animate)
+  }
+  requestAnimationFrame(animate)
+}
+
+/* lifecycle */
+onMounted(() => {
+  // ensure first snap align
+  nextTick(() => snapToClosest())
+})
+onBeforeUnmount(() => {
+  cancelMomentum()
+})
+</script>
+
+<style>
+/* cacher le scrollbar (webkit) et style cross-browser basique */
+.no-scrollbar {
+  scrollbar-width: none; /* Firefox */
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none; /* Chrome/Safari */
+}
+
+/* cursors */
+.cursor-grab { cursor: grab; }
+.cursor-grabbing { cursor: grabbing; }
+
+/* optional: add small card styling fallback in case CardArticle3 doesn't set sizes */
+/* look de la coque : fond visible, padding si tu veux */
+.card-override {
+  background: white;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  padding: 0.5rem; /* optionnel */
+  box-sizing: border-box;
+  /* si tu veux que la card ait un léger padding interne visible */
+}
+
+/* Force la transparence des éléments internes du composant qui mettent un background noir.
+   ::v-deep permet d'attaquer les descendants des composants enfants dans un style scoped. */
+.card-override ::v-deep * {
+  background-color: transparent !important;
+  background-image: none !important;
+  color: inherit !important;
+}
+
+/* Si CardArticle3 définit sa propre couleur texte très sombre, tu peux forcer la couleur ici */
+.card-override {
+  color: #0f172a; /* texte gris-900 */
+}
+
+/* cacher scrollbars comme avant */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.cursor-grab { cursor: grab; }
+.cursor-grabbing { cursor: grabbing; }
+</style>
